@@ -1,6 +1,6 @@
 # AI4S 2026 — Bridge Structural Design (`bridge`) SFT Data & Agent Kit
 
-「从原子到星系」AI4S 后训练挑战赛（`ai4s-2026`）物理桥梁结构设计赛道（`bridge`）的**合规 Agent、静态 Skill、1,135 关高保真去重训练关卡集（含 C++ 物理精优化参考桥）以及跨服务器一键 SFT 轨迹生成接口**（可直接接入 **GLM-5.3**、OpenAI 兼容 API 或本地 vLLM/SGLang）。
+「从原子到星系」AI4S 后训练挑战赛（`ai4s-2026`）物理桥梁结构设计赛道（`bridge`）的**合规 Agent、静态 Skill、1,135 关高保真去重训练关卡集（含 C++ 物理精优化参考桥）以及跨服务器一键多采样 SFT 轨迹生成接口**（可直接接入 **GLM-5.3**、OpenAI 兼容 API 或本地 vLLM/SGLang）。
 
 > **合规声明**：本仓库**不包含**任何 `test.jsonl` 数据或平台凭证；所有合成关卡均通过本地编译的官方 `rsijudge` C++ 物理仿真器验真，且严格与本地验证集 `val_15.jsonl` 隔离。
 
@@ -30,7 +30,7 @@ AI4S/
 │   ├── synth_stats.json                    # 合成关卡多样性与去重审计报告
 │   └── synth_opt_stats.json                # C++ 参考桥降本优化统计
 └── scripts/
-    ├── generate_sft_trajectories.py        # GLM-5.3 / OpenAI / vLLM 多轮 SFT 轨迹生成主入口
+    ├── generate_sft_trajectories.py        # GLM-5.3 / OpenAI / vLLM 多采样轨迹生成主入口
     ├── run_glm53_sft_example.sh            # GLM-5.3 一键启动脚本示例
     ├── eval_local.py                       # 本地验证集并行评测脚本（支持多卡粘性 DP）
     ├── run_test_submission.py              # 官方 mode="test" 评测提交入口
@@ -62,7 +62,7 @@ AI4S/
 
 ---
 
-## 2. 在另一台服务器上接入 GLM-5.3 生成 SFT 轨迹（开箱即用）
+## 2. 在另一台服务器上接入 GLM-5.3 批量采样轨迹（开箱即用）
 
 ### 环境准备（Python >= 3.10 + `g++` 或 `clang++`）
 首次运行时，脚本会自动调用 `rsijudge` 编译内置的 C++ 桥梁物理引擎到 `data/bridge_engine/engine/bridge_sim.exe` 并执行官方一致性自检，**无需登录平台或下载官方 `train.jsonl`/`test.jsonl`**。
@@ -83,62 +83,55 @@ export LLM_MODEL="glm-5.3"
 
 python3 scripts/generate_sft_trajectories.py \
   --levels data/sft_levels.jsonl \
-  --out-dir outputs/sft_glm53_hybrid \
+  --out-dir outputs/sft_glm53_k4 \
   --base-url "$LLM_BASE_URL" \
   --api-key "$LLM_API_KEY" \
   --model "$LLM_MODEL" \
   --provider glm \
-  --mode hybrid \
-  --min-score 0.85 \
-  --attempts 1 \
-  --workers 12 \
+  --k 4 \
+  --workers 16 \
   --max-turns 32 \
   --max-tokens 0 \
-  --temperature 0.6
+  --temperature 0.7
 ```
 
 ### 方式 B：接入自建 vLLM / SGLang / 中转代理上的 GLM-5.3（`--provider openai`）
-如果你的 GLM-5.3 是通过标准 OpenAI 兼容接口/本地 vLLM/SGLang/OneAPI 暴露的，把 `--provider` 改为 `openai`（不会发送多余的 `thinking` / `top_k` 字段；如需自定义思考参数可用 `--extra-body-json` 透传）：
+如果你的 GLM-5.3 是通过标准 OpenAI 兼容接口 / 本地 vLLM / SGLang / OneAPI 暴露的，把 `--provider` 改为 `openai`（不会发送多余字段；如需透传自定义思考参数可用 `--extra-body-json`）：
 
 ```bash
 python3 scripts/generate_sft_trajectories.py \
   --levels data/sft_levels.jsonl \
-  --out-dir outputs/sft_glm53_proxy \
+  --out-dir outputs/sft_glm53_k4 \
   --base-url "http://127.0.0.1:8000/v1" \
   --api-key "EMPTY" \
   --model "glm-5.3" \
   --provider openai \
-  --mode hybrid \
-  --min-score 0.85 \
-  --workers 16 \
-  --max-tokens 0
+  --k 4 \
+  --workers 24 \
+  --max-tokens 0 \
+  --temperature 0.7
 ```
 
-> **多副本并发**：如果开了多个本地推理端口，可直接传 `--base-urls "http://127.0.0.1:8001/v1,http://127.0.0.1:8002/v1"` 自动按题粘性路由。  
-> **多机分片**：支持 `--start 0 --limit 500` 与 `--start 500 --limit 700` 分片并行跑，最后合并 `sft_accepted.jsonl`。  
-> **断点续跑**：中断后直接重跑同一条命令，脚本会自动读取 `outputs/...` 跳过已完成关卡。
+> **多副本并发**：如果开了多个推理端口，可直接传 `--base-urls "http://127.0.0.1:8001/v1,http://127.0.0.1:8002/v1"` 自动粘性路由。  
+> **多机分片**：支持 `--start 0 --limit 500` 与 `--start 500 --limit 700` 分片并行跑，最后合并 `trajectories.jsonl`。  
+> **细粒度断点续跑**：中断后直接重跑同一条命令，会自动按 `(task_id, attempt)` 跳过已完成采样。
 
 ---
 
-## 3. 生成模式与输出文件说明
+## 3. 参数与输出文件说明
 
-### 三种生成模式（`--mode`）
-- **`hybrid`（推荐默认）**：先跑纯自主 `native` 模式；如果得分已达 `--min-score`（默认 `0.85`）直接收录原生轨迹；若未达标（如禁 `steel` 或 29m 重卡难关），自动追加一轮 `guided` 教师示范模式，把高性价比构型方向作为合成期隐藏提示给教师模型，引导其独立走完 `check → run → 修错 → 降本 → submit` 闭环。
-- **`native`**：纯自主 rollout + 拒绝采样。
-- **`guided`**：全部使用构型方向引导（导出 SFT 时自动替换回标准推理 `system.md`，并做防泄露关键词过滤）。
-
-### 关键参数说明
-- `--max-tokens 0`：**不限制单轮输出长度**（请求体省略 `max_tokens`，由服务端按 128K 剩余空间生成，彻底避免思考链被截断导致未输出 `<tool_call>`）。
-- `--min-score 0.85`：按 `rsijudge` C++ 物理引擎真实计分过滤，只收录 `submitted=True` 且 `score >= min_score` 的高质量轨迹。
+### 核心参数
+- `--k 4`（默认 `4`）：每个 query 独立采样 `k` 次；所有 `(task_id, 0..k-1)` 会展平送进并发池打满 `--workers`，**不做采样期筛选，全部保留并记录真实 C++ 得分**，方便后续离线按 reward 灵活筛选。
+- `--max-tokens 0`：**不限制单轮输出长度**（请求体省略 `max_tokens`，由服务端按 128K 剩余空间生成，避免思考链被截断导致未发出 `<tool_call>`）。
 - `--provider`：支持 `glm`（自动带 `extra_body={"thinking": {"type": "enabled"}}`）、`openai`（纯标准字段）、`vllm_qwen`（带 `top_k` 与 `chat_template_kwargs`）。
 
-### 输出目录（`outputs/sft_glm53_hybrid/`）
-- `sft_accepted.jsonl`：**可直接用于 SFT 训练的精选数据集**，每条包含：
+### 输出目录（`outputs/sft_glm53_k4/`）
+- `trajectories.jsonl`：全部 `N × k` 条原始完整轨迹，每条均包含：
+  - `task_id`, `attempt` (`0..k-1`), `difficulty`, `teacher_model`, `score`（真实 C++ 物理引擎计分）, `ref_cost`
   - `messages`：与推理期 1:1 对齐的完整多轮对话（含标准 `system`、`user`、带 `reasoning_content` 和 `tool_calls` 的 `assistant`、以及 C++ 引擎原始返回的 `tool` 消息）
   - `tools`：完整 OpenAI function calling 工具 Schema（含 `check`/`run`/`submit`/`load_skill`）
-  - `task_id`, `difficulty`, `gen_mode`, `teacher_model`, `score`, `ref_cost`, `stats`
-- `raw_trajectories.jsonl`：全部原始尝试（含未通过筛选的记录，便于复盘与断点续跑）。
-- `summary.json`：按难度与模式的通过率、均分、最高分统计。
+  - `official_tool_calls`, `submission`, `stats`
+- `summary.json`：按难度汇总总采样数、提交率、平均分、`best@k` 均分与 `pass@k` 通过率。
 
 ---
 

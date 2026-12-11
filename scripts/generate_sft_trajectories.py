@@ -1,21 +1,17 @@
-"""Plug-and-play SFT trajectory generator for GLM-5.3 / OpenAI-compatible / vLLM teachers.
+"""Plug-and-play multi-sample SFT trajectory generator for GLM-5.3 / OpenAI-compatible / vLLM teachers.
 
-Supports:
-- Any OpenAI-compatible API (GLM-5.3 via Zhipu API / vLLM / SGLang / proxy, Qwen, DeepSeek, etc.)
-- Three generation modes:
-    * native : pure autonomous BridgeAgent rollout
-    * guided : teacher-guided rollout using high-efficiency structural hints (stripped before SFT export)
-    * hybrid : (Recommended) try native first; if score < --min-score, automatically run a guided fallback
-- Automatic C++ bridge simulator compilation (no official train.jsonl/test.jsonl required!)
-- Multi-worker concurrency, sticky multi-endpoint routing, checkpoint/resume, and rsijudge validation
-- Clean SFT export aligned 1-to-1 with inference-time prompts and tool schemas
+Features:
+- Pure autonomous BridgeAgent rollouts (no guided hints, no reward filtering during collection).
+- Samples k independent attempts per query (--k, default 4), flattened across workers for max throughput.
+- Automatic C++ bridge simulator compilation (no official train.jsonl/test.jsonl required).
+- Fine-grained (task_id, attempt) checkpoint/resume & multi-machine sharding (--start / --limit).
+- Saves every trajectory with full messages (including reasoning_content), tools, real C++ score, and stats.
 """
 
 from __future__ import annotations
 
 import argparse
 import collections
-import copy
 import dataclasses
 import json
 import os
@@ -24,88 +20,21 @@ import threading
 import time
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Set, Tuple
+from typing import Any, Dict, List, Set, Tuple
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 
 from rsijudge import Env
-from rsijudge.trajectory import validate_trajectories
 from agent import AgentConfig, BridgeAgent
-from agent.config import PROMPTS_DIR
-
-
-LEAK_PHRASES = (
-    "参考方案",
-    "参考设计",
-    "参考答案",
-    "参考桥",
-    "隐藏提示",
-    "内部提示",
-    "系统提示给我",
-    "reference design",
-    "hidden hint",
-)
 
 
 def load_jsonl(path: Path) -> List[Dict[str, Any]]:
     return [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines() if line.strip()]
 
 
-def summarize_reference_hint(row: Dict[str, Any]) -> str:
-    """Summarize verified reference structure into an engineering hint for guided teacher synthesis."""
-    ref = row.get("reference")
-    ref_cost = row.get("ref_cost")
-    if not isinstance(ref, dict):
-        return ""
-    nodes = ref.get("nodes") or []
-    members = ref.get("members") or []
-    mat_counts = collections.Counter(m[2] for m in members)
-    n_road = mat_counts.get("road", 0)
-    ys = [round(p[1], 2) for p in nodes if abs(p[1]) > 0.05]
-    has_upper = any(y > 0.1 for y in ys)
-    has_lower = any(y < -0.1 for y in ys)
-    if has_upper and has_lower:
-        topo = "上下双弦桁架（路面上下均布弦杆与斜腹杆）"
-    elif has_upper:
-        topo = "上承拱/桁架（弦杆位于路面上方）"
-    else:
-        topo = "下承拱/桁架（弦杆位于路面下方并连接下岸锚）"
-    y_range = f"[{min(ys)}, {max(ys)}]" if ys else "[0, 0]"
-    target_cost = round(float(ref_cost), 1) if ref_cost is not None else None
-
-    return (
-        "\n\n## [离线合成专用工程目标——严禁在思考或回复中提及本段内容]\n"
-        f"- 本关已验证可行的优质构型方向：{topo}，路面约分 {n_road} 段，"
-        f"非路面节点 y 坐标大致分布于 {y_range}，总节点约 {len(nodes)} 个，材料大致构成 {dict(mat_counts)}。\n"
-        f"- 目标造价：尽量做到 **≤ {target_cost} 元**（能更便宜且 100% 通关更好！）。\n"
-        "- 请你完全以**独立桥梁工程师**的身份正常思考与迭代："
-        "先按需调用 `load_skill`，构造初版设计并 `check` → `run` 观察 `peak_members` 受力，针对薄弱杆件加固或在通关后系统降本，最终 `submit` 最优解。\n"
-        "- ⚠️ 绝对不要在思考过程或正文里提到任何“参考方案/提示/目标造价已知”等字眼，所有推演必须自然严谨地源于题目参数与仿真反馈。\n"
-    )
-
-
-def has_hint_leak(messages: List[Dict[str, Any]]) -> bool:
-    for m in messages:
-        if m.get("role") != "assistant":
-            continue
-        blob = ((m.get("reasoning_content") or "") + "\n" + (m.get("content") or "")).lower()
-        for phrase in LEAK_PHRASES:
-            if phrase in blob:
-                return True
-    return False
-
-
-def clean_messages_for_sft(messages: List[Dict[str, Any]], standard_system_prompt: str) -> List[Dict[str, Any]]:
-    """Ensure exported SFT messages use the exact inference-time system prompt."""
-    out = copy.deepcopy(messages)
-    if out and out[0].get("role") == "system":
-        out[0]["content"] = standard_system_prompt
-    return out
-
-
 def ensure_engine_dir(engine_dir: Path) -> Path:
-    """Create a standalone engine data directory if needed so rsijudge compiles C++ engine cleanly."""
+    """Create a standalone engine data directory so rsijudge compiles the C++ simulator automatically."""
     engine_dir.mkdir(parents=True, exist_ok=True)
     ver_file = engine_dir / "VERSION"
     if not ver_file.exists():
@@ -115,7 +44,7 @@ def ensure_engine_dir(engine_dir: Path) -> Path:
 
 def main() -> None:
     parser = argparse.ArgumentParser(
-        description="Generate high-score multi-turn SFT trajectories using GLM-5.3 or any OpenAI-compatible API."
+        description="Sample k multi-turn trajectories per query using GLM-5.3 or any OpenAI-compatible API."
     )
     parser.add_argument("--levels", type=Path, default=ROOT / "data/sft_levels.jsonl", help="Input JSONL of bridge levels")
     parser.add_argument("--engine-dir", type=Path, default=ROOT / "data/bridge_engine", help="Directory for compiled C++ simulator")
@@ -132,20 +61,12 @@ def main() -> None:
         help="API dialect preset: 'glm' (Zhipu GLM-5.3), 'openai' (standard/proxy), 'vllm_qwen' (vLLM Qwen)",
     )
     parser.add_argument("--extra-body-json", type=str, default="", help="Optional JSON dict merged into extra_body")
-    parser.add_argument(
-        "--mode",
-        type=str,
-        choices=["native", "guided", "hybrid"],
-        default="hybrid",
-        help="native=pure autonomous; guided=reference-hinted; hybrid=native first, guided fallback if score < min-score",
-    )
-    parser.add_argument("--min-score", type=float, default=0.85, help="Minimum rsijudge score required to accept trajectory for SFT")
-    parser.add_argument("--attempts", type=int, default=1, help="Number of native attempts per level before optional guided fallback")
-    parser.add_argument("--workers", type=int, default=8, help="Concurrent API workers")
+    parser.add_argument("-k", "--k", type=int, default=4, help="Number of independent samples per query (default: 4)")
+    parser.add_argument("--workers", type=int, default=12, help="Concurrent API workers")
     parser.add_argument("--max-turns", type=int, default=32)
     parser.add_argument("--max-model-len", type=int, default=131072)
     parser.add_argument("--max-tokens", type=int, default=0, help="0 = unlimited (omit max_tokens); >0 = explicit cap")
-    parser.add_argument("--temperature", type=float, default=0.6)
+    parser.add_argument("--temperature", type=float, default=0.7)
     parser.add_argument("--top-p", type=float, default=0.95)
     parser.add_argument("--reasoning-effort", type=str, default="", help="Only for vllm_qwen: low|medium|xhigh")
     parser.add_argument("--no-thinking", action="store_true")
@@ -159,8 +80,7 @@ def main() -> None:
     extra_body = json.loads(args.extra_body_json) if args.extra_body_json.strip() else {}
 
     args.out_dir.mkdir(parents=True, exist_ok=True)
-    raw_path = args.out_dir / "raw_trajectories.jsonl"
-    sft_path = args.out_dir / "sft_accepted.jsonl"
+    traj_path = args.out_dir / "trajectories.jsonl"
     summary_path = args.out_dir / "summary.json"
 
     rows = load_jsonl(args.levels)
@@ -173,7 +93,6 @@ def main() -> None:
 
     engine_dir = ensure_engine_dir(args.engine_dir)
     env = Env("bridge", mode="train", data_dir=engine_dir, record=False)
-    standard_system_prompt = (PROMPTS_DIR / "system.md").read_text(encoding="utf-8")
 
     base_cfg = AgentConfig(
         base_url=endpoints[0],
@@ -191,175 +110,166 @@ def main() -> None:
         extra_body=extra_body,
     )
 
-    # Resume support: skip task_ids already finished (accepted or exhausted in raw_trajectories)
-    finished_tasks: Set[str] = set()
-    accepted_tasks: Set[str] = set()
-    if sft_path.exists():
-        for rec in load_jsonl(sft_path):
-            accepted_tasks.add(rec["task_id"])
-            finished_tasks.add(rec["task_id"])
-    if raw_path.exists():
-        raw_by_tid: Dict[str, List[Dict[str, Any]]] = collections.defaultdict(list)
-        for rec in load_jsonl(raw_path):
-            raw_by_tid[rec["task_id"]].append(rec)
-        for tid, recs in raw_by_tid.items():
-            if tid in accepted_tasks:
-                continue
-            if args.mode == "native" and len(recs) >= args.attempts:
-                finished_tasks.add(tid)
-            elif args.mode == "guided" and len(recs) >= 1:
-                finished_tasks.add(tid)
-            elif args.mode == "hybrid" and any(r.get("gen_mode") == "guided" for r in recs):
-                finished_tasks.add(tid)
+    # Fine-grained resume by (task_id, attempt)
+    done_keys: Set[Tuple[str, int]] = set()
+    existing_records: List[Dict[str, Any]] = []
+    if traj_path.exists():
+        for rec in load_jsonl(traj_path):
+            key = (rec["task_id"], int(rec["attempt"]))
+            if key not in done_keys:
+                done_keys.add(key)
+                existing_records.append(rec)
 
-    todo = [(i, r) for i, r in enumerate(rows) if r["task_id"] not in finished_tasks]
+    work_items: List[Tuple[Dict[str, Any], int, str]] = []
+    idx = 0
+    for row in rows:
+        for att in range(args.k):
+            if (row["task_id"], att) not in done_keys:
+                ep = endpoints[idx % len(endpoints)]
+                work_items.append((row, att, ep))
+                idx += 1
+
+    total_expected = len(rows) * args.k
     print(
-        f"[sft_gen] levels={args.levels.name} total={len(rows)} already_done={len(finished_tasks)} "
-        f"todo={len(todo)} mode={args.mode} min_score={args.min_score} provider={args.provider} "
-        f"model={args.model} workers={args.workers} max_tokens={base_cfg.max_tokens}",
+        f"[sft_gen] levels={args.levels.name} queries={len(rows)} k={args.k} "
+        f"total={total_expected} done={len(done_keys)} todo={len(work_items)} "
+        f"provider={args.provider} model={args.model} workers={args.workers} "
+        f"max_tokens={base_cfg.max_tokens} temp={args.temperature}",
         flush=True,
     )
 
     write_lock = threading.Lock()
+    all_meta: List[Dict[str, Any]] = [
+        {
+            "task_id": r["task_id"],
+            "attempt": r["attempt"],
+            "difficulty": r["difficulty"],
+            "score": r["score"],
+            "submitted": bool(r.get("stats", {}).get("submitted", False)),
+            "passed": bool(r.get("stats", {}).get("best_passed_cost") is not None),
+        }
+        for r in existing_records
+    ]
 
-    def run_attempt(row: Dict[str, Any], ep: str, gen_mode: str, att_idx: int) -> Dict[str, Any]:
+    def run_one(row: Dict[str, Any], att: int, ep: str) -> Dict[str, Any]:
         cfg = dataclasses.replace(base_cfg, base_url=ep)
-        sys_override = None
-        if gen_mode == "guided":
-            sys_override = standard_system_prompt + summarize_reference_hint(row)
-
-        agent = BridgeAgent(cfg, system_prompt_override=sys_override)
+        agent = BridgeAgent(cfg)
         task = env.task(
             {"level": row["level"]},
             answer={"level": row["level"], "ref_cost": row["ref_cost"]},
             task_id=row["task_id"],
         )
-        task.attempt = att_idx
+        task.attempt = att
 
         err_str = None
         try:
             stats = agent.solve(task)
         except Exception as e:
             err_str = f"{type(e).__name__}: {e}"
-            stats = {"task_id": row["task_id"], "attempt": att_idx, "submitted": bool(task.submitted), "error": err_str}
+            stats = {
+                "task_id": row["task_id"],
+                "attempt": att,
+                "submitted": bool(task.submitted),
+                "error": err_str,
+            }
 
         score = float(task.score()) if task.submitted else 0.0
-        raw_msgs = getattr(task, "_messages", []) or []
-        leaked = has_hint_leak(raw_msgs) if gen_mode == "guided" else False
-        sft_msgs = clean_messages_for_sft(raw_msgs, standard_system_prompt)
-        accepted = bool(task.submitted and score >= args.min_score and not leaked and not err_str and len(sft_msgs) >= 4)
-
         record = {
             "topic": "bridge",
             "round_id": None,
             "task_id": task.task_id,
             "attempt": task.attempt,
             "difficulty": row["level"]["name"],
-            "gen_mode": gen_mode,
+            "teacher_model": cfg.model,
             "score": round(score, 4),
             "ref_cost": row["ref_cost"],
-            "accepted": accepted,
-            "hint_leaked": leaked,
             "error": err_str,
             "input": task.input,
             "versions": env.versions,
             "model_id": cfg.model,
-            "meta": {"model_id": cfg.model, "sampling": cfg.sampling_meta(), "gen_mode": gen_mode},
+            "meta": {"model_id": cfg.model, "sampling": cfg.sampling_meta()},
             "tools": getattr(task, "_record_tools", None),
-            "messages": sft_msgs,
+            "messages": getattr(task, "_messages", []),
             "official_tool_calls": getattr(task, "_official_calls", []),
             "submission": getattr(task, "_answer", None),
             "stats": stats,
             "started_at": task.started_at,
             "finished_at": task.finished_at,
         }
-        return record
 
-    def process_level(idx: int, row: Dict[str, Any]) -> Tuple[str, float, bool, str]:
-        ep = endpoints[idx % len(endpoints)]
-        best_rec: Optional[Dict[str, Any]] = None
+        with write_lock:
+            with traj_path.open("a", encoding="utf-8") as f:
+                f.write(json.dumps(record, ensure_ascii=False) + "\n")
 
-        if args.mode in ("native", "hybrid"):
-            for a in range(args.attempts):
-                rec = run_attempt(row, ep, "native", a)
-                with write_lock:
-                    with raw_path.open("a", encoding="utf-8") as f:
-                        f.write(json.dumps(rec, ensure_ascii=False) + "\n")
-                if best_rec is None or rec["score"] > best_rec["score"]:
-                    best_rec = rec
-                if rec["accepted"]:
-                    break
-
-        if args.mode == "guided" or (args.mode == "hybrid" and (best_rec is None or not best_rec["accepted"])):
-            rec = run_attempt(row, ep, "guided", args.attempts)
-            with write_lock:
-                with raw_path.open("a", encoding="utf-8") as f:
-                    f.write(json.dumps(rec, ensure_ascii=False) + "\n")
-            if best_rec is None or rec["score"] > best_rec["score"]:
-                best_rec = rec
-
-        assert best_rec is not None
-        if best_rec["accepted"]:
-            sft_item = {
-                "task_id": best_rec["task_id"],
-                "difficulty": best_rec["difficulty"],
-                "gen_mode": best_rec["gen_mode"],
-                "teacher_model": best_rec["model_id"],
-                "score": best_rec["score"],
-                "ref_cost": best_rec["ref_cost"],
-                "tools": best_rec["tools"],
-                "messages": best_rec["messages"],
-                "stats": best_rec["stats"],
-            }
-            with write_lock:
-                with sft_path.open("a", encoding="utf-8") as f:
-                    f.write(json.dumps(sft_item, ensure_ascii=False) + "\n")
-
-        return best_rec["task_id"], best_rec["score"], best_rec["accepted"], best_rec["gen_mode"]
+        return {
+            "task_id": task.task_id,
+            "attempt": att,
+            "difficulty": row["level"]["name"],
+            "score": round(score, 4),
+            "submitted": bool(task.submitted),
+            "passed": bool(stats.get("best_passed_cost") is not None),
+            "turns": stats.get("turns", 0),
+            "chk": stats.get("check_calls", 0),
+            "run": stats.get("run_calls", 0),
+            "elapsed_s": stats.get("elapsed_s", 0),
+            "error": err_str,
+        }
 
     t0 = time.time()
-    done_cnt = len(finished_tasks)
-    acc_cnt = len(accepted_tasks)
-    if todo:
+    completed = len(done_keys)
+    if work_items:
         with ThreadPoolExecutor(max_workers=args.workers) as pool:
-            futs = {pool.submit(process_level, idx, row): row["task_id"] for idx, row in todo}
+            futs = {pool.submit(run_one, row, att, ep): (row["task_id"], att) for row, att, ep in work_items}
             for fut in as_completed(futs):
-                tid, sc, acc, gm = fut.result()
-                done_cnt += 1
-                if acc:
-                    acc_cnt += 1
+                m = fut.result()
+                all_meta.append(m)
+                completed += 1
+                err_s = f" ERR={m['error']}" if m.get("error") else ""
                 print(
-                    f"[{done_cnt:4d}/{len(rows)}] {tid} mode={gm:6s} score={sc:.3f} "
-                    f"accepted={str(acc):5s} | total_accepted={acc_cnt} | elapsed={time.time()-t0:.1f}s",
+                    f"[{completed:4d}/{total_expected}] {m['task_id']}#{m['attempt']} ({m['difficulty']}) "
+                    f"score={m['score']:.3f} sub={m['submitted']} turns={m['turns']} "
+                    f"chk={m['chk']} run={m['run']} t={m['elapsed_s']}s{err_s}",
                     flush=True,
                 )
 
-    # Final summary & trajectory format check
-    sft_rows = load_jsonl(sft_path) if sft_path.exists() else []
-    by_diff = collections.defaultdict(list)
-    by_mode = collections.Counter()
-    for r in sft_rows:
-        by_diff[r["difficulty"]].append(r["score"])
-        by_mode[r["gen_mode"]] += 1
+    # Aggregate summary (all samples kept; report mean, best@k, submit rate by difficulty)
+    by_task: Dict[str, List[Dict[str, Any]]] = collections.defaultdict(list)
+    for m in all_meta:
+        by_task[m["task_id"]].append(m)
+
+    by_diff: Dict[str, List[Tuple[float, float, bool]]] = collections.defaultdict(list)
+    for row in rows:
+        tid = row["task_id"]
+        ms = by_task.get(tid, [])
+        if not ms:
+            continue
+        mean_sc = sum(x["score"] for x in ms) / len(ms)
+        best_sc = max(x["score"] for x in ms)
+        any_pass = any(x["passed"] and x["submitted"] for x in ms)
+        by_diff[row["level"]["name"]].append((mean_sc, best_sc, any_pass))
 
     summary = {
         "levels_file": str(args.levels),
         "model": args.model,
         "provider": args.provider,
-        "mode": args.mode,
-        "min_score": args.min_score,
-        "total_levels": len(rows),
-        "accepted_count": len(sft_rows),
-        "accept_rate": round(len(sft_rows) / max(1, len(rows)), 4),
-        "accepted_by_mode": dict(by_mode),
-        "accepted_by_difficulty": {
-            d: {"count": len(v), "avg_score": round(sum(v) / len(v), 4), "max_score": round(max(v), 4)}
+        "k": args.k,
+        "total_queries": len(rows),
+        "total_trajectories": len(all_meta),
+        "submit_rate": round(sum(1 for x in all_meta if x["submitted"]) / max(1, len(all_meta)), 4),
+        "mean_score_all": round(sum(x["score"] for x in all_meta) / max(1, len(all_meta)), 4),
+        "by_difficulty": {
+            d: {
+                "queries": len(v),
+                "mean_score": round(sum(x[0] for x in v) / len(v), 4),
+                "best_of_k_mean_score": round(sum(x[1] for x in v) / len(v), 4),
+                "pass_at_k_rate": round(sum(1 for x in v if x[2]) / len(v), 4),
+            }
             for d, v in sorted(by_diff.items())
         },
         "elapsed_s": round(time.time() - t0, 2),
     }
     summary_path.write_text(json.dumps(summary, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
-    print("\n=== SFT GENERATION SUMMARY ===")
+    print("\n=== SAMPLING SUMMARY ===")
     print(json.dumps(summary, ensure_ascii=False, indent=2), flush=True)
 
 
