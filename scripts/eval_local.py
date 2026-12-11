@@ -53,8 +53,8 @@ def main() -> None:
     parser.add_argument("--top-p", type=float, default=0.95)
     parser.add_argument("--top-k", type=int, default=20)
     parser.add_argument("--reasoning-effort", type=str, default="", help="Optional for vllm_qwen: low | medium | xhigh")
-    parser.add_argument("--compress-threshold", type=int, default=64000)
-    parser.add_argument("--hard-max-prompt-tokens", type=int, default=112000)
+    parser.add_argument("--compress-threshold", type=int, default=96000)
+    parser.add_argument("--hard-max-prompt-tokens", type=int, default=116000)
     parser.add_argument("--no-skills", action="store_true")
     parser.add_argument("--no-thinking", action="store_true")
     parser.add_argument("--limit", type=int, default=0, help="Optional limit on number of tasks")
@@ -168,6 +168,7 @@ def main() -> None:
             "meta": {"model_id": cfg.model, "sampling": cfg.sampling_meta()},
             "tools": getattr(task, "_record_tools", None),
             "messages": getattr(task, "_messages", []),
+            "segments": agent.last_segments,
             "official_tool_calls": getattr(task, "_official_calls", []),
             "submission": getattr(task, "_answer", None),
             "stats": stats,

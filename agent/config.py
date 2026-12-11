@@ -25,8 +25,8 @@ class AgentConfig:
     enable_thinking: bool = True
     reasoning_effort: Optional[str] = None
     extra_body: Dict[str, Any] = field(default_factory=dict)
-    compress_threshold_tokens: int = 64000
-    hard_max_prompt_tokens: int = 112000
+    compress_threshold_tokens: int = 96000
+    hard_max_prompt_tokens: int = 116000
     keep_recent_turns: int = 4
     request_timeout: float = 600.0
     max_api_retries: int = 5

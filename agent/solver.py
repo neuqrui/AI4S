@@ -35,6 +35,7 @@ class BridgeAgent:
             api_key=config.api_key,
             timeout=config.request_timeout,
         )
+        self.last_segments: List[Dict[str, Any]] = []
 
     def _build_request_kwargs(
         self,
@@ -100,12 +101,14 @@ class BridgeAgent:
         if self.config.enable_skills:
             tools.append(skill_tool_schema())
 
-        saved_messages: List[Dict[str, Any]] = [
+        init_messages: List[Dict[str, Any]] = [
             {"role": "system", "content": self.system_prompt},
             {"role": "user", "content": format_level_prompt(level)},
         ]
+        saved_messages: List[Dict[str, Any]] = [dict(m) for m in init_messages]
 
         ctx = ContextManager(
+            initial_messages=init_messages,
             compress_threshold_tokens=self.config.compress_threshold_tokens,
             hard_max_prompt_tokens=self.config.hard_max_prompt_tokens,
             keep_recent_turns=self.config.keep_recent_turns,
@@ -126,13 +129,17 @@ class BridgeAgent:
             "runs_left": 30,
         }
 
+        def record_msg(m: Dict[str, Any], turn: int) -> None:
+            saved_messages.append(m)
+            ctx.append_message(m, turn=turn)
+
         no_tool_streak = 0
         try:
             for turn in range(1, self.config.max_turns + 1):
                 if task.submitted:
                     break
 
-                llm_messages = ctx.build_llm_messages(saved_messages)
+                llm_messages = ctx.build_llm_messages(next_turn=turn)
                 resp = self._chat_completion(llm_messages, tools)
                 stats["turns"] = turn
 
@@ -170,7 +177,7 @@ class BridgeAgent:
                         }
                         for tc in tool_calls
                     ]
-                saved_messages.append(assistant_record)
+                record_msg(assistant_record, turn=turn)
 
                 if not tool_calls:
                     no_tool_streak += 1
@@ -180,14 +187,15 @@ class BridgeAgent:
                     turns_rem = self.config.max_turns - turn
                     skill_hint = " / load_skill" if self.config.enable_skills else ""
                     trunc_note = "上一轮输出被长度截断，请精简思考过程并尽快发出工具调用。" if finish_reason == "length" else ""
-                    saved_messages.append(
+                    record_msg(
                         {
                             "role": "user",
                             "content": (
                                 f"{trunc_note}请通过工具调用执行操作（check / run / submit{skill_hint}），"
                                 f"不要只输出文字。当前剩余轮数 {turns_rem}，剩余 run 次数 {stats['runs_left']}。"
                             ),
-                        }
+                        },
+                        turn=turn,
                     )
                     continue
 
@@ -197,20 +205,7 @@ class BridgeAgent:
                     raw_args = tc.function.arguments
 
                     if name == "load_skill" and self.config.enable_skills:
-                        req_name = None
-                        try:
-                            parsed_sk = json.loads(raw_args) if isinstance(raw_args, str) else raw_args
-                            if isinstance(parsed_sk, dict):
-                                req_name = parsed_sk.get("name")
-                        except Exception:
-                            req_name = None
-                        if req_name and req_name in ctx.loaded_skills:
-                            result_str = json.dumps(
-                                {"skill": req_name, "note": "该技能已在前文加载过，请直接参考前文内容，无需重复读取。"},
-                                ensure_ascii=False,
-                            )
-                        else:
-                            result_str = execute_load_skill(raw_args)
+                        result_str = execute_load_skill(raw_args, already_loaded=ctx.active_loaded_skills)
                         stats["skill_calls"] += 1
                         ctx.record_tool_outcome(name, raw_args, result_str)
                     else:
@@ -229,13 +224,14 @@ class BridgeAgent:
                             stats["submit_attempts"] += 1
                         ctx.record_tool_outcome(name, raw_args, result_str)
 
-                    saved_messages.append(
+                    record_msg(
                         {
                             "role": "tool",
                             "tool_call_id": tc.id,
                             "name": name,
                             "content": result_str,
-                        }
+                        },
+                        turn=turn,
                     )
 
                     if task.submitted:
@@ -259,20 +255,23 @@ class BridgeAgent:
                             f"你目前最好记录到达 {b_arr} 辆车（#{b_idx}）："
                             f"{json.dumps(b_design, ensure_ascii=False)}。"
                         )
-                    saved_messages.append(
+                    record_msg(
                         {
                             "role": "user",
                             "content": (
                                 f"⚠️ 预算提醒：剩余 run 次数 = {stats['runs_left']}，剩余交互轮数 = {turns_rem}。"
                                 f"{best_hint}请立刻调用 submit 提交你当前最优的合法设计，避免超时得 0 分！"
                             ),
-                        }
+                        },
+                        turn=turn,
                     )
         finally:
+            self.last_segments = ctx.finalize_segments()
             task.save_messages(saved_messages, tools=tools)
 
         stats["submitted"] = bool(task.submitted)
         stats["compressions"] = ctx.compression_count
+        stats["num_segments"] = len(self.last_segments)
         stats["loaded_skills"] = list(ctx.loaded_skills)
         stats["best_passed_cost"] = ctx.best_passed[0] if ctx.best_passed else None
         stats["elapsed_s"] = round(time.time() - t0, 2)

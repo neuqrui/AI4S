@@ -1,4 +1,13 @@
-"""Context manager: preserves full verbatim transcript for SDK while keeping LLM context compact."""
+"""Stateful segment-aware context manager.
+
+Preserves:
+1. Full verbatim chronological messages (`saved_messages`) for rsijudge compliance.
+2. Exact training-aligned `segments`: whenever working context crosses `compress_threshold_tokens`
+   (default 96K), closes the current segment, compacts ONCE into a fresh prefix
+   `[system, user, summary, recent_turns]`, and starts a new segment with `trainable_start_idx`
+   marking where newly generated turns begin (no prompt-target mismatch, no double-loss on
+   carried-over turns, and 100% KV prefix-cache reuse between compactions).
+"""
 
 from __future__ import annotations
 
@@ -110,12 +119,13 @@ def _group_turns(tail_messages: List[Dict[str, Any]]) -> List[List[Dict[str, Any
 
 
 class ContextManager:
-    """Tracks attempt telemetry and builds context-safe LLM message lists."""
+    """Stateful segment-aware context manager for 128K multi-turn inference and SFT logging."""
 
     def __init__(
         self,
-        compress_threshold_tokens: int = 22000,
-        hard_max_prompt_tokens: int = 48000,
+        initial_messages: Optional[List[Dict[str, Any]]] = None,
+        compress_threshold_tokens: int = 96000,
+        hard_max_prompt_tokens: int = 116000,
         keep_recent_turns: int = 4,
     ):
         self.compress_threshold_tokens = compress_threshold_tokens
@@ -129,6 +139,22 @@ class ContextManager:
         self.best_partial: Optional[Tuple[int, float, Dict[str, Any], int]] = None
         self.compression_count: int = 0
         self.last_actual_prompt_tokens: int = 0
+
+        # Active working segment state
+        init = copy.deepcopy(initial_messages) if initial_messages else []
+        self._header: List[Dict[str, Any]] = copy.deepcopy(init[:2])
+        self._active_messages: List[Dict[str, Any]] = init
+        self._seg_start_turn: int = 1
+        self._seg_last_turn: int = 0
+        self._seg_trainable_start_idx: int = len(init)
+        self._seg_compressed_before: bool = False
+        self._completed_segments: List[Dict[str, Any]] = []
+
+    def append_message(self, msg: Dict[str, Any], turn: Optional[int] = None) -> None:
+        """Append a newly generated message (assistant/tool/user) to the current active segment."""
+        self._active_messages.append(copy.deepcopy(msg))
+        if turn is not None:
+            self._seg_last_turn = max(self._seg_last_turn, turn)
 
     def record_tool_outcome(
         self,
@@ -274,17 +300,9 @@ class ContextManager:
         lines.append("\n请基于以上最优记录和最近几轮反馈继续迭代或调用 submit。")
         return "\n".join(lines)
 
-    def build_llm_messages(self, saved_messages: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
-        """Build message list for the next LLM call with reasoning stripped and soft compaction."""
-        stripped = [_strip_reasoning(m) for m in saved_messages]
-        if len(stripped) > 2:
-            est = max(estimate_messages_tokens(stripped), self.last_actual_prompt_tokens)
-            if est > self.compress_threshold_tokens:
-                stripped = self._compact_messages(stripped)
-
-        # A duplicate-load notice names the skill but carries no readable manual.
+    def _refresh_active_skills(self, messages: List[Dict[str, Any]]) -> None:
         self.active_loaded_skills.clear()
-        for msg in stripped:
+        for msg in messages:
             if msg.get("role") == "tool" and msg.get("name") == "load_skill":
                 try:
                     result = json.loads(msg.get("content") or "{}")
@@ -292,15 +310,35 @@ class ContextManager:
                     continue
                 if isinstance(result, dict) and result.get("content") and isinstance(result.get("skill"), str):
                     self.active_loaded_skills.add(result["skill"])
-        return stripped
 
-    def _compact_messages(self, stripped: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
-        header = stripped[:2]
-        turns = _group_turns(stripped[2:])
+    def _compact_active_and_split_segment(self, next_turn: int) -> None:
+        """Close the current segment, compact active_messages ONCE, and start a new segment."""
+        # Close current segment only if it actually generated at least one new message
+        if len(self._active_messages) > self._seg_trainable_start_idx:
+            self._completed_segments.append(
+                {
+                    "segment_id": len(self._completed_segments),
+                    "compressed_before": self._seg_compressed_before,
+                    "start_turn": self._seg_start_turn,
+                    "end_turn": self._seg_last_turn,
+                    "trainable_start_idx": self._seg_trainable_start_idx,
+                    "messages": copy.deepcopy(self._active_messages),
+                }
+            )
+
+        # Build compacted prefix from stripped active messages
+        stripped = [_strip_reasoning(m) for m in self._active_messages]
+        header = copy.deepcopy(self._header) if self._header else stripped[:2]
+        # Skip header (and any prior summary user msg) when grouping assistant turns
+        tail_start = 2
+        if len(stripped) > 2 and stripped[2].get("role") == "user" and "[上下文压缩摘要" in str(stripped[2].get("content", "")):
+            tail_start = 3
+        turns = _group_turns(stripped[tail_start:])
         if len(turns) <= 1:
-            return stripped
+            return
 
         self.compression_count += 1
+        new_prefix = stripped
         for keep in (self.keep_recent_turns, 3, 2, 1):
             if len(turns) <= keep:
                 continue
@@ -312,6 +350,41 @@ class ContextManager:
             recent_msgs = [m for t in turns[-keep:] for m in t]
             candidate = header + [summary_msg] + recent_msgs
             if estimate_messages_tokens(candidate) <= self.hard_max_prompt_tokens or keep == 1:
-                return candidate
+                new_prefix = candidate
+                break
 
+        self._active_messages = new_prefix
+        self._seg_start_turn = next_turn
+        self._seg_last_turn = next_turn - 1
+        self._seg_trainable_start_idx = len(new_prefix)
+        self._seg_compressed_before = True
+        # Reset server token tracker so we don't immediately re-compact on the next turn
+        self.last_actual_prompt_tokens = 0
+
+    def build_llm_messages(self, next_turn: int = 1) -> List[Dict[str, Any]]:
+        """Build message list for the next LLM call with reasoning stripped and stateful compaction."""
+        stripped = [_strip_reasoning(m) for m in self._active_messages]
+        if len(stripped) > 2:
+            est = max(estimate_messages_tokens(stripped), self.last_actual_prompt_tokens)
+            if est > self.compress_threshold_tokens:
+                self._compact_active_and_split_segment(next_turn=next_turn)
+                stripped = [_strip_reasoning(m) for m in self._active_messages]
+
+        self._refresh_active_skills(stripped)
         return stripped
+
+    def finalize_segments(self) -> List[Dict[str, Any]]:
+        """Return all segments (each is an exact, context-faithful SFT multi-turn sequence)."""
+        segments = copy.deepcopy(self._completed_segments)
+        if len(self._active_messages) > self._seg_trainable_start_idx:
+            segments.append(
+                {
+                    "segment_id": len(segments),
+                    "compressed_before": self._seg_compressed_before,
+                    "start_turn": self._seg_start_turn,
+                    "end_turn": self._seg_last_turn,
+                    "trainable_start_idx": self._seg_trainable_start_idx,
+                    "messages": copy.deepcopy(self._active_messages),
+                }
+            )
+        return segments

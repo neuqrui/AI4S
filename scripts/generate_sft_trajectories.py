@@ -66,6 +66,8 @@ def main() -> None:
     parser.add_argument("--max-turns", type=int, default=32)
     parser.add_argument("--max-model-len", type=int, default=131072)
     parser.add_argument("--max-tokens", type=int, default=0, help="0 = unlimited (omit max_tokens); >0 = explicit cap")
+    parser.add_argument("--compress-threshold", type=int, default=96000, help="Context compression trigger (default: 96000)")
+    parser.add_argument("--hard-max-prompt-tokens", type=int, default=116000)
     parser.add_argument("--temperature", type=float, default=0.7)
     parser.add_argument("--top-p", type=float, default=0.95)
     parser.add_argument("--reasoning-effort", type=str, default="", help="Only for vllm_qwen: low|medium|xhigh")
@@ -108,6 +110,8 @@ def main() -> None:
         enable_thinking=not args.no_thinking,
         reasoning_effort=args.reasoning_effort or None,
         extra_body=extra_body,
+        compress_threshold_tokens=args.compress_threshold,
+        hard_max_prompt_tokens=args.hard_max_prompt_tokens,
     )
 
     # Fine-grained resume by (task_id, attempt)
@@ -190,6 +194,7 @@ def main() -> None:
             "meta": {"model_id": cfg.model, "sampling": cfg.sampling_meta()},
             "tools": getattr(task, "_record_tools", None),
             "messages": getattr(task, "_messages", []),
+            "segments": agent.last_segments,
             "official_tool_calls": getattr(task, "_official_calls", []),
             "submission": getattr(task, "_answer", None),
             "stats": stats,

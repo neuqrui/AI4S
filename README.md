@@ -123,14 +123,14 @@ python3 scripts/generate_sft_trajectories.py \
 ### 核心参数
 - `--k 4`（默认 `4`）：每个 query 独立采样 `k` 次；所有 `(task_id, 0..k-1)` 会展平送进并发池打满 `--workers`，**不做采样期筛选，全部保留并记录真实 C++ 得分**，方便后续离线按 reward 灵活筛选。
 - `--max-tokens 0`：**不限制单轮输出长度**（请求体省略 `max_tokens`，由服务端按 128K 剩余空间生成，避免思考链被截断导致未发出 `<tool_call>`）。
+- `--compress-threshold 96000`（默认 `96K`，硬上限 `116K`）：工作上下文超过 96K 时，执行**一次性有状态压缩**（闭合当前 segment、将早期轮次压缩为摘要 + 保留最近 4 轮作为新前缀，并重置计数），避免每轮重复压缩破坏前缀缓存。
 - `--provider`：支持 `glm`（自动带 `extra_body={"thinking": {"type": "enabled"}}`）、`openai`（纯标准字段）、`vllm_qwen`（带 `top_k` 与 `chat_template_kwargs`）。
 
 ### 输出目录（`outputs/sft_glm53_k4/`）
-- `trajectories.jsonl`：全部 `N × k` 条原始完整轨迹，每条均包含：
-  - `task_id`, `attempt` (`0..k-1`), `difficulty`, `teacher_model`, `score`（真实 C++ 物理引擎计分）, `ref_cost`
-  - `messages`：与推理期 1:1 对齐的完整多轮对话（含标准 `system`、`user`、带 `reasoning_content` 和 `tool_calls` 的 `assistant`、以及 C++ 引擎原始返回的 `tool` 消息）
-  - `tools`：完整 OpenAI function calling 工具 Schema（含 `check`/`run`/`submit`/`load_skill`）
-  - `official_tool_calls`, `submission`, `stats`
+- `trajectories.jsonl`：全部 `N × k` 条原始完整轨迹，每条同时保存：
+  - `messages`：完整连续的原始时间线对话（兼容 `rsijudge validate` 审查）
+  - `segments`：**按上下文压缩边界切分的 SFT 训练段列表**（未触发压缩时仅 1 段；每触发一次压缩自动切出新段，每段包含 `segment_id`、`compressed_before`、`start_turn`、`end_turn`、`trainable_start_idx` 与该段实际上下文对应的 `messages`——SFT 训练时按 `trainable_start_idx` 对延续的上下文前缀置 `loss_mask=0`，只对新生成轮次算 loss，彻底避免压缩导致的上下文错位与重复计算 loss！）
+  - `task_id`, `attempt` (`0..k-1`), `difficulty`, `teacher_model`, `score`, `ref_cost`, `tools`, `official_tool_calls`, `submission`, `stats`
 - `summary.json`：按难度汇总总采样数、提交率、平均分、`best@k` 均分与 `pass@k` 通过率。
 
 ---
