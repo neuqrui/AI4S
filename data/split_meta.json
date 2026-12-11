@@ -1,0 +1,146 @@
+{
+  "total": 150,
+  "val_count": 15,
+  "train_count": 135,
+  "val_tasks": [
+    {
+      "task_id": "train_005",
+      "difficulty": "难度 1",
+      "span": 10.25,
+      "has_rock": false,
+      "extra_banned": [],
+      "budget": 8000,
+      "ref_cost": 2589.13
+    },
+    {
+      "task_id": "train_015",
+      "difficulty": "难度 1",
+      "span": 11.25,
+      "has_rock": false,
+      "extra_banned": [],
+      "budget": 8000,
+      "ref_cost": 2802.69
+    },
+    {
+      "task_id": "train_025",
+      "difficulty": "难度 1",
+      "span": 12.5,
+      "has_rock": false,
+      "extra_banned": [],
+      "budget": 9000,
+      "ref_cost": 3176.99
+    },
+    {
+      "task_id": "train_035",
+      "difficulty": "难度 1",
+      "span": 14.5,
+      "has_rock": false,
+      "extra_banned": [],
+      "budget": 11000,
+      "ref_cost": 3613.5
+    },
+    {
+      "task_id": "train_045",
+      "difficulty": "难度 1",
+      "span": 15.75,
+      "has_rock": false,
+      "extra_banned": [],
+      "budget": 12000,
+      "ref_cost": 4132.86
+    },
+    {
+      "task_id": "train_056",
+      "difficulty": "难度 2",
+      "span": 16.5,
+      "has_rock": false,
+      "extra_banned": [
+        "steel"
+      ],
+      "budget": 14000,
+      "ref_cost": 6169.91
+    },
+    {
+      "task_id": "train_064",
+      "difficulty": "难度 2",
+      "span": 17.5,
+      "has_rock": false,
+      "extra_banned": [],
+      "budget": 14000,
+      "ref_cost": 6507.78
+    },
+    {
+      "task_id": "train_065",
+      "difficulty": "难度 2",
+      "span": 17.75,
+      "has_rock": true,
+      "extra_banned": [],
+      "budget": 15000,
+      "ref_cost": 5640.54
+    },
+    {
+      "task_id": "train_088",
+      "difficulty": "难度 2",
+      "span": 22.25,
+      "has_rock": false,
+      "extra_banned": [],
+      "budget": 18000,
+      "ref_cost": 9260.7
+    },
+    {
+      "task_id": "train_090",
+      "difficulty": "难度 2",
+      "span": 22.75,
+      "has_rock": true,
+      "extra_banned": [],
+      "budget": 19000,
+      "ref_cost": 7523.17
+    },
+    {
+      "task_id": "train_106",
+      "difficulty": "难度 3",
+      "span": 24.75,
+      "has_rock": true,
+      "extra_banned": [],
+      "budget": 40000,
+      "ref_cost": 12387.22
+    },
+    {
+      "task_id": "train_118",
+      "difficulty": "难度 3",
+      "span": 25.5,
+      "has_rock": true,
+      "extra_banned": [],
+      "budget": 41000,
+      "ref_cost": 12041.41
+    },
+    {
+      "task_id": "train_130",
+      "difficulty": "难度 3",
+      "span": 27.5,
+      "has_rock": true,
+      "extra_banned": [],
+      "budget": 44000,
+      "ref_cost": 15164.34
+    },
+    {
+      "task_id": "train_143",
+      "difficulty": "难度 3",
+      "span": 29.25,
+      "has_rock": true,
+      "extra_banned": [
+        "wood"
+      ],
+      "budget": 47000,
+      "ref_cost": 18630.4
+    },
+    {
+      "task_id": "train_144",
+      "difficulty": "难度 3",
+      "span": 29.25,
+      "has_rock": true,
+      "extra_banned": [],
+      "budget": 47000,
+      "ref_cost": 14441.56
+    }
+  ]
+}

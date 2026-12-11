@@ -1,0 +1,9 @@
+__pycache__/
+*.py[cod]
+.venv/
+outputs/
+data/bridge_engine/
+data/bridge/test.jsonl
+.DS_Store
+*.log
+.env

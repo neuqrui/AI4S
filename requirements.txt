@@ -1,0 +1,2 @@
+rsijudge>=0.1.1
+openai>=1.50.0

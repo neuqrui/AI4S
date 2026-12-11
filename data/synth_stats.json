@@ -1,0 +1,80 @@
+{
+  "total_generated": 1000,
+  "unique_geometry_keys": 886,
+  "duplicates": 114,
+  "overlap_with_official_train": 0,
+  "overlap_with_val15_coarse": 0,
+  "filtered_unsolvable_by_diff": {
+    "1": 62,
+    "2": 279,
+    "3": 152
+  },
+  "elapsed_s": 254.91,
+  "by_difficulty": {
+    "难度 1": {
+      "count": 200,
+      "span_range": [
+        10.0,
+        15.9
+      ],
+      "unique_spans": 93,
+      "rock_zones": {
+        "none": 200
+      },
+      "extra_banned": {
+        "['wood']": 56,
+        "[]": 144
+      },
+      "ref_budget_ratio": {
+        "min": 0.327,
+        "avg": 0.461,
+        "max": 0.779
+      }
+    },
+    "难度 2": {
+      "count": 400,
+      "span_range": [
+        16.0,
+        24.0
+      ],
+      "unique_spans": 116,
+      "rock_zones": {
+        "left": 93,
+        "center": 97,
+        "right": 87,
+        "none": 123
+      },
+      "extra_banned": {
+        "[]": 312,
+        "['steel']": 88
+      },
+      "ref_budget_ratio": {
+        "min": 0.448,
+        "avg": 0.541,
+        "max": 0.73
+      }
+    },
+    "难度 3": {
+      "count": 400,
+      "span_range": [
+        24.0,
+        30.0
+      ],
+      "unique_spans": 67,
+      "rock_zones": {
+        "left": 99,
+        "center": 146,
+        "right": 155
+      },
+      "extra_banned": {
+        "['wood']": 112,
+        "[]": 288
+      },
+      "ref_budget_ratio": {
+        "min": 0.319,
+        "avg": 0.47,
+        "max": 0.548
+      }
+    }
+  }
+}

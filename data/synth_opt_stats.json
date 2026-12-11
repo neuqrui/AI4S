@@ -1,0 +1,37 @@
+{
+  "total": 1000,
+  "elapsed_s": 460.51,
+  "by_difficulty": {
+    "难度 1": {
+      "count": 200,
+      "orig_avg_cost": 4474.9,
+      "new_avg_cost": 3716.0,
+      "avg_saving_pct": 11.35,
+      "max_saving_pct": 40.14,
+      "orig_ref_budget_ratio": 0.461,
+      "new_ref_budget_ratio": 0.383,
+      "avg_score_vs_orig_ref": 1.1524
+    },
+    "难度 2": {
+      "count": 400,
+      "orig_avg_cost": 8370.4,
+      "new_avg_cost": 6900.5,
+      "avg_saving_pct": 17.2,
+      "max_saving_pct": 37.36,
+      "orig_ref_budget_ratio": 0.541,
+      "new_ref_budget_ratio": 0.446,
+      "avg_score_vs_orig_ref": 1.216
+    },
+    "难度 3": {
+      "count": 400,
+      "orig_avg_cost": 19695.6,
+      "new_avg_cost": 12931.5,
+      "avg_saving_pct": 34.13,
+      "max_saving_pct": 49.23,
+      "orig_ref_budget_ratio": 0.47,
+      "new_ref_budget_ratio": 0.308,
+      "avg_score_vs_orig_ref": 1.4509
+    }
+  },
+  "overall_avg_saving_pct": 22.8
+}
