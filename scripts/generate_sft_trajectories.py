@@ -72,7 +72,7 @@ def main() -> None:
     parser.add_argument("--top-p", type=float, default=0.95)
     parser.add_argument("--reasoning-effort", type=str, default="", help="Only for vllm_qwen: low|medium|xhigh")
     parser.add_argument("--no-thinking", action="store_true")
-    parser.add_argument("--no-skills", action="store_true")
+    parser.add_argument("--enable-skills", action="store_true", help="Optional: enable legacy load_skill tool (off by default)")
     parser.add_argument("--difficulty", type=str, default="", help="Optional filter, e.g. '难度 2' or '难度 3'")
     parser.add_argument("--start", type=int, default=0, help="Start index slice (for sharding across machines)")
     parser.add_argument("--limit", type=int, default=0, help="Max number of levels to process (0 = all)")
@@ -106,7 +106,7 @@ def main() -> None:
         max_model_len=args.max_model_len,
         max_tokens=(args.max_tokens if args.max_tokens > 0 else None),
         max_turns=args.max_turns,
-        enable_skills=not args.no_skills,
+        enable_skills=args.enable_skills,
         enable_thinking=not args.no_thinking,
         reasoning_effort=args.reasoning_effort or None,
         extra_body=extra_body,

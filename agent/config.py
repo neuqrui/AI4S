@@ -21,7 +21,7 @@ class AgentConfig:
     # None or <= 0 means do NOT send max_tokens (let server use full remaining context)
     max_tokens: Optional[int] = None
     max_turns: int = 36
-    enable_skills: bool = True
+    enable_skills: bool = False
     enable_thinking: bool = True
     reasoning_effort: Optional[str] = None
     extra_body: Dict[str, Any] = field(default_factory=dict)

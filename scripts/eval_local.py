@@ -55,7 +55,7 @@ def main() -> None:
     parser.add_argument("--reasoning-effort", type=str, default="", help="Optional for vllm_qwen: low | medium | xhigh")
     parser.add_argument("--compress-threshold", type=int, default=96000)
     parser.add_argument("--hard-max-prompt-tokens", type=int, default=116000)
-    parser.add_argument("--no-skills", action="store_true")
+    parser.add_argument("--enable-skills", action="store_true", help="Optional: enable legacy load_skill tool (off by default)")
     parser.add_argument("--no-thinking", action="store_true")
     parser.add_argument("--limit", type=int, default=0, help="Optional limit on number of tasks")
     args = parser.parse_args()
@@ -83,7 +83,7 @@ def main() -> None:
         max_model_len=args.max_model_len,
         max_tokens=(args.max_tokens if args.max_tokens > 0 else None),
         max_turns=args.max_turns,
-        enable_skills=not args.no_skills,
+        enable_skills=args.enable_skills,
         enable_thinking=not args.no_thinking,
         reasoning_effort=args.reasoning_effort or None,
         extra_body=extra_body,
